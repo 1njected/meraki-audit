@@ -105,6 +105,8 @@ def insecure() -> dict:
         "getNetworkSwitchStp": {"rstpEnabled": False},
         "getNetworkSwitchDhcpServerPolicy": {"defaultPolicy": "allow", "alerts": {"email": {"enabled": False}},
                                              "arpInspection": {"enabled": False}},
+        "getNetworkSwitchRaGuardPolicy": {"defaultPolicy": "allowed", "allowedServers": [],
+                                          "blockedServers": []},
         "getNetworkSwitchAccessPolicies": [],
     }
 
@@ -186,6 +188,8 @@ def hardened() -> dict:
         "getNetworkSwitchStp": {"rstpEnabled": True},
         "getNetworkSwitchDhcpServerPolicy": {"defaultPolicy": "block", "alerts": {"email": {"enabled": True}},
                                              "arpInspection": {"enabled": True, "unsupportedModels": []}},
+        "getNetworkSwitchRaGuardPolicy": {"defaultPolicy": "blocked",
+                                          "allowedServers": ["00:50:56:00:00:01"], "blockedServers": []},
         "getNetworkDevices": [{"serial": "Q1", "name": "sw1", "model": "MS250-48", "productType": "switch"},
                               {"serial": "Q2", "name": "ap1", "model": "MR46", "productType": "wireless"}],
         "getDeviceSwitchPorts": [
@@ -239,7 +243,7 @@ def test_insecure_org_flags_expected_issues(capsys):
         "WL-SSID-01", "WL-SSID-02", "WL-SSID-04", "WL-SSID-05", "WL-SSID-06", "WL-SSID-07",
         "WL-SSID-08", "WL-SSID-10", "WL-BT-01", "WL-BT-02", "WL-USB-01",
         "NET-HOOK-01", "NET-HOOK-02", "NET-HOOK-04", "ORG-HOOK-01",
-        "SW-STP-01", "SW-DHCP-01", "SW-DHCP-02", "SW-NAC-01", "SW-DAI-01",
+        "SW-STP-01", "SW-DHCP-01", "SW-DHCP-02", "SW-RA-01", "SW-NAC-01", "SW-DAI-01",
     }
     assert expected - ids == set(), f"missing: {sorted(expected - ids)}"
     # disabled SSIDs are ignored
@@ -755,3 +759,29 @@ def test_all_firewall_any_any_rules_are_high(capsys):
     sev = {f["check_id"]: f["severity"] for f in out["findings"]
            if f["check_id"] in ("MX-FW-02", "ORG-VPN-07", "ORG-OGP-01", "ORG-OGP-02")}
     assert sev == dict.fromkeys(("MX-FW-02", "ORG-VPN-07", "ORG-OGP-01", "ORG-OGP-02"), "HIGH")
+
+
+def test_ra_guard_unsupported_is_skipped(capsys):
+    data = insecure()
+    del data["getNetworkSwitchRaGuardPolicy"]  # 404: older firmware / not available
+    _, out, ids = run(data, capsys=capsys)
+    assert "SW-RA-01" not in ids
+    assert any(s["check"] == "switch-ra-guard" for s in out["skipped"])
+
+
+def test_ra_guard_falls_back_to_rest_session():
+    calls = []
+
+    class Session:
+        def get(self, metadata, url):
+            calls.append((metadata["operation"], url))
+            return {"defaultPolicy": "allowed"}
+
+    class Switch:  # SDK without the beta method
+        _session = Session()
+
+    class D:
+        switch = Switch()
+
+    assert ma.get_ra_guard_policy(D(), "N_1/x") == {"defaultPolicy": "allowed"}
+    assert calls == [("getNetworkSwitchRaGuardPolicy", "/networks/N_1%2Fx/switch/raGuardPolicy")]

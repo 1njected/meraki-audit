@@ -33,6 +33,7 @@ import os
 import re
 import sys
 import threading
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -1814,13 +1815,34 @@ def check_switch_network(s: Scope) -> None:
                   "DHCP server guard email alerts are disabled.",
                   "Enable alerts when new DHCP servers are seen.")
         check_dai(s, dhcp.get("arpInspection"))
-    pols = s.call("switch-access-policies", s.d.switch.getNetworkSwitchAccessPolicies, s.net["id"])
+    ra = s.call("switch-ra-guard", get_ra_guard_policy, s.d, s.net["id"])
+    if ra and lower(ra.get("defaultPolicy")) == "allowed":
+        s.add("MEDIUM", "SW-RA-01", cat, "Rogue IPv6 router advertisements not blocked",
+              "IPv6 RA Guard default policy is 'allowed', so any client can send router "
+              "advertisements and become the IPv6 default gateway or DNS for dual-stack hosts "
+              "(man-in-the-middle). This applies even where IPv6 is not deployed, because "
+              "hosts enable IPv6 by default.",
+              "Switching > DHCP servers & ARP: set the RA Guard default policy to 'blocked' "
+              "and allow-list the legitimate IPv6 routers.")
+    pols =s.call("switch-access-policies", s.d.switch.getNetworkSwitchAccessPolicies, s.net["id"])
     if pols is not None and not pols:
         s.add("INFO", "SW-NAC-01", cat, "No 802.1X/MAB access policies",
               "No port access policies are defined in this switch network.",
               "Consider 802.1X/MAB port authentication for user-facing ports.")
     for pol in pols or []:
         check_access_policy(s, pol)
+
+
+def get_ra_guard_policy(dashboard, network_id: str) -> Any:
+    """GET /networks/{id}/switch/raGuardPolicy (beta). Older SDKs have no method
+    for it, so fall back to the SDK's REST session (same retries/error handling)."""
+    fn = getattr(dashboard.switch, "getNetworkSwitchRaGuardPolicy", None)
+    if fn is not None:
+        return fn(network_id)
+    metadata = {"tags": ["switch", "configure", "raGuardPolicy"],
+                "operation": "getNetworkSwitchRaGuardPolicy"}
+    nid = urllib.parse.quote(str(network_id), safe="")
+    return dashboard.switch._session.get(metadata, f"/networks/{nid}/switch/raGuardPolicy")
 
 
 def check_dai(s: Scope, dai: dict | None) -> None:
